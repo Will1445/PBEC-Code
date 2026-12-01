@@ -13,8 +13,10 @@ class AcquisitionConfig:
     channel: int
     wavelength_nm: int
     initial_nd_filter_count: int
+    nd_filter_od: float
     saturation_limit_cps: int
     target_count_rate_spacing_cps: float
+    count_rate_tolerance_percent: float
     jump_threshold_percent: float
     max_refinements: int
     output_directory: Path

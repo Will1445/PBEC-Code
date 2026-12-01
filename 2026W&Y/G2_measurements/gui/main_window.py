@@ -150,12 +150,17 @@ class MainWindow(QMainWindow):
         self.target_resolution = number_input(
             50_000, minimum=1, maximum=100_000_000, decimals=0, step=10_000
         )
+        self.target_resolution.setToolTip(
+            "Desired spacing on the filter-normalized detector count-rate axis."
+        )
         self.jump_threshold = number_input(10.0, maximum=100.0, step=0.5)
+        self.count_rate_tolerance = number_input(2.0, minimum=0.1, maximum=25.0, step=0.5)
         self.max_refinements = QSpinBox()
         self.max_refinements.setRange(0, 12)
         self.max_refinements.setValue(3)
         form.addRow("Target count-rate spacing (counts/s)", self.target_resolution)
         form.addRow("Change threshold (%)", self.jump_threshold)
+        form.addRow("Adaptive rate tolerance (%)", self.count_rate_tolerance)
         form.addRow("Max refinement levels", self.max_refinements)
         return group
 
@@ -163,7 +168,13 @@ class MainWindow(QMainWindow):
         group = QGroupBox("Detector safety")
         form = QFormLayout(group)
         self.saturation_limit = number_input(1_000_000, minimum=1, maximum=100_000_000, decimals=0, step=100_000)
+        self.nd_filter_od = number_input(1.0, minimum=0.0, maximum=6.0, decimals=2, step=0.1)
+        self.nd_filter_od.setToolTip(
+            "Nominal optical density per added filter. The scan measures actual attenuation "
+            "at a safe reference rate and uses that measured factor for corrections."
+        )
         form.addRow("Count-rate limit (counts/s)", self.saturation_limit)
+        form.addRow("OD per added ND filter", self.nd_filter_od)
         note = QLabel("At this limit, the scan asks you to add an ND filter and restarts the current power point.")
         note.setWordWrap(True)
         note.setStyleSheet("color: #68778a; font-size: 11px")
@@ -228,11 +239,11 @@ class MainWindow(QMainWindow):
         plots.setChildrenCollapsible(False)
         peak_box = QGroupBox("Peak height vs power")
         peak_layout = QVBoxLayout(peak_box)
-        self.peak_plot = AnalysisPlot("", "Initial count rate (counts/s)", "g²(τ₀)")
+        self.peak_plot = AnalysisPlot("", "Reference count rate (counts/s)", "g²(τ₀)")
         peak_layout.addWidget(self.peak_plot)
         width_box = QGroupBox("Peak width vs power")
         width_layout = QVBoxLayout(width_box)
-        self.width_plot = AnalysisPlot("", "Initial count rate (counts/s)", "Width (ns)")
+        self.width_plot = AnalysisPlot("", "Reference count rate (counts/s)", "Width (ns)")
         width_layout.addWidget(self.width_plot)
         plots.addWidget(peak_box)
         plots.addWidget(width_box)
@@ -339,7 +350,10 @@ class MainWindow(QMainWindow):
             self.histogram_plot.show_empty("Choose an existing output folder")
             self._clear_analysis_plots("Choose a data folder")
             return
-        csv_paths = sorted(folder.rglob("*.csv"))
+        csv_paths = sorted(
+            path for path in folder.rglob("*.csv")
+            if not path.name.startswith("power_count_rate_calibration_")
+        )
         for csv_path in csv_paths:
             label = str(csv_path.relative_to(folder))
             item = QListWidgetItem(label)
@@ -377,7 +391,8 @@ class MainWindow(QMainWindow):
         missing_rates = [result for result in self.analysis_results if result.count_rate_cps is None]
         if missing_rates:
             self.log_message(
-                f"Analysis omitted {len(missing_rates)} legacy measurement(s) without saved initial count rate."
+                f"Analysis omitted {len(missing_rates)} legacy measurement(s) without a saved, "
+                "filter-normalized count rate."
             )
         rejected = uncertainty_outliers(
             result for result in self.analysis_results if result.count_rate_cps is not None
@@ -389,13 +404,6 @@ class MainWindow(QMainWindow):
                 f"fit uncertainty exceeded 3× the median: {names}"
             )
         self._render_analysis_plots()
-        rejected = uncertainty_outliers(self.analysis_results)
-        if rejected:
-            names = ", ".join(result.path.name for result in rejected)
-            self.log_message(
-                f"Excluded {len(rejected)} measurement(s) from analysis plots because "
-                f"fit uncertainty exceeded 3× the median: {names}"
-            )
         if failures:
             self.log_message(f"Analysis fitted {len(results)} file(s); skipped {len(failures)} file(s).")
         else:
@@ -529,8 +537,10 @@ class MainWindow(QMainWindow):
             channel=self.channel.value(),
             wavelength_nm=self.wavelength.value(),
             initial_nd_filter_count=self.nd_filter_count.value(),
+            nd_filter_od=self.nd_filter_od.value(),
             saturation_limit_cps=int(self.saturation_limit.value()),
             target_count_rate_spacing_cps=self.target_resolution.value(),
+            count_rate_tolerance_percent=self.count_rate_tolerance.value(),
             jump_threshold_percent=self.jump_threshold.value(),
             max_refinements=self.max_refinements.value(),
             output_directory=output_directory,
@@ -602,8 +612,9 @@ class MainWindow(QMainWindow):
             f"configured limit of {saturation_limit:,.0f} counts/s."
         )
         dialog.setInformativeText(
-            "Pause here and add one ND filter to the optical setup. Confirm only after it is in place. "
-            "The partial histogram will be discarded, the filter count will increase by one, and this power point will restart."
+            "Add one ND filter to the optical setup and confirm only after it is in place. "
+            "The software will measure that filter's attenuation at a safe reference power, "
+            "then return to the requested power. Any partial histogram will be discarded and restarted."
         )
         continue_button = dialog.addButton("Filter added — continue", QMessageBox.ButtonRole.AcceptRole)
         dialog.addButton("Stop scan", QMessageBox.ButtonRole.RejectRole)
@@ -619,7 +630,7 @@ class MainWindow(QMainWindow):
         dialog.setIcon(QMessageBox.Icon.Information)
         dialog.setWindowTitle("Reset ND filter stack")
         dialog.setText(
-            "The adaptive scan is returning to a lower laser power after adding filters."
+            "The scan is returning to a lower laser power after adding filters."
         )
         dialog.setInformativeText(
             f"Remove filters until the setup has its initial count of {initial_count}. "

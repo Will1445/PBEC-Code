@@ -17,6 +17,7 @@ class AdaptiveScan:
         target_spacing_cps: float,
         change_threshold_percent: float,
         max_refinements: int,
+        power_for_count_rate,
     ):
         if target_spacing_cps <= 0:
             raise ValueError("Target spacing must be positive")
@@ -28,12 +29,14 @@ class AdaptiveScan:
         self.target_spacing_cps = float(target_spacing_cps)
         self.change_threshold_percent = float(change_threshold_percent)
         self.max_refinements = int(max_refinements)
+        self.power_for_count_rate = power_for_count_rate
         self.point_levels = {self._key(power): 0 for power in initial_powers_mw}
         self.initial_points = set(self.point_levels)
         self.pending_points = set()
         self.measured_results = {}
         self.measured_count_rates = {}
         self.pending_count_rates = {}
+        self.pending_bounds = {}
 
     @staticmethod
     def _key(power_mw: float) -> float:
@@ -47,14 +50,21 @@ class AdaptiveScan:
     def pending_count_rates_cps(self):
         return sorted(self.pending_count_rates.values())
 
-    def mark_measured(self, power_mw: float, *, count_rate_cps: float, peak_height=None, width_ns=None):
+    def mark_measured(
+        self, power_mw: float, *, count_rate_cps: float, actual_power_mw=None,
+        peak_height=None, width_ns=None,
+    ):
         """Mark a point complete; provide both fit values to use it for refinement."""
-        power = self._key(power_mw)
+        planned_power = self._key(power_mw)
+        power = self._key(actual_power_mw if actual_power_mw is not None else power_mw)
         count_rate = float(count_rate_cps)
         if count_rate < 0:
             raise ValueError("Count rate must not be negative")
-        self.pending_points.discard(power)
-        self.pending_count_rates.pop(power, None)
+        self.pending_points.discard(planned_power)
+        self.pending_count_rates.pop(planned_power, None)
+        self.pending_bounds.pop(planned_power, None)
+        if planned_power != power and planned_power in self.point_levels and power not in self.point_levels:
+            self.point_levels[power] = self.point_levels.pop(planned_power)
         self.measured_count_rates[power] = count_rate
         if peak_height is not None and width_ns is not None:
             self.measured_results[power] = (float(peak_height), float(width_ns))
@@ -79,15 +89,21 @@ class AdaptiveScan:
             if max(height_change, width_change) < self.change_threshold_percent:
                 continue
 
-            midpoint = self._key((left + right) / 2.0)
+            target_count_rate = (
+                self.measured_count_rates[left] + self.measured_count_rates[right]
+            ) / 2.0
+            midpoint = self._key(
+                self.power_for_count_rate(target_count_rate, left, right)
+            )
             if midpoint in self.point_levels:
+                continue
+            if not left < midpoint < right:
                 continue
             level = max(self.point_levels[left], self.point_levels[right]) + 1
             self.point_levels[midpoint] = level
             self.pending_points.add(midpoint)
-            self.pending_count_rates[midpoint] = (
-                self.measured_count_rates[left] + self.measured_count_rates[right]
-            ) / 2.0
+            self.pending_count_rates[midpoint] = target_count_rate
+            self.pending_bounds[midpoint] = (left, right)
             new_points.append(midpoint)
         return sorted(new_points)
 

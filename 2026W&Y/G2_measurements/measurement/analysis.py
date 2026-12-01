@@ -151,6 +151,8 @@ def fit_histogram(path: Path, *, max_delay_ns: float = 80.0) -> HistogramFit:
         + d_height_d_amplitude**2 * covariance[1, 1]
         + 2 * d_height_d_background * d_height_d_amplitude * covariance[0, 1]
     )
+    metadata = load_metadata(path)
+    has_normalized_rate = "attenuation_correction_factor" in metadata
 
     return HistogramFit(
         path=path,
@@ -166,7 +168,7 @@ def fit_histogram(path: Path, *, max_delay_ns: float = 80.0) -> HistogramFit:
         fit_range_ns=max_delay_ns,
         count_rate_cps=(
             float(metadata["initial_count_rate_cps"])
-            if (metadata := load_metadata(path)).get("initial_count_rate_cps") is not None
+            if has_normalized_rate and metadata.get("initial_count_rate_cps") is not None
             else None
         ),
         point_type=metadata.get("point_type", "initial"),

@@ -14,6 +14,10 @@ def save_histogram(
     collection_time_s: float,
     nd_filter_count: int,
     initial_count_rate_cps: float,
+    raw_count_rate_cps: float,
+    attenuation_factor: float,
+    nd_filter_od: float,
+    reference_nd_filter_count: int,
     power_w: float,
     wavelength_nm: int,
     point_type: str = "initial",
@@ -33,10 +37,19 @@ def save_histogram(
         raise ValueError("Collection time must be positive")
     if not isinstance(nd_filter_count, (int, np.integer)) or nd_filter_count < 0:
         raise ValueError("ND filter count must be a non-negative integer")
+    if not isinstance(reference_nd_filter_count, (int, np.integer)) or reference_nd_filter_count < 0:
+        raise ValueError("Reference ND filter count must be a non-negative integer")
     if not np.isfinite(power_w) or power_w < 0 or wavelength_nm <= 0:
         raise ValueError("Power must be non-negative and wavelength must be positive")
-    if not np.isfinite(initial_count_rate_cps) or initial_count_rate_cps < 0:
-        raise ValueError("Initial count rate must be finite and non-negative")
+    if (
+        not np.isfinite(initial_count_rate_cps)
+        or initial_count_rate_cps < 0
+        or not np.isfinite(raw_count_rate_cps)
+        or raw_count_rate_cps < 0
+    ):
+        raise ValueError("Count rates must be finite and non-negative")
+    if not np.isfinite(attenuation_factor) or attenuation_factor < 1:
+        raise ValueError("Attenuation correction factor must be at least one")
     if point_type not in {"initial", "adaptive"}:
         raise ValueError("Point type must be 'initial' or 'adaptive'")
 
@@ -50,7 +63,11 @@ def save_histogram(
     with csv_path.open("w", encoding="utf-8", newline="") as stream:
         stream.write(f"# collection_time_s={collection_time_s:.10g}\n")
         stream.write(f"# nd_filter_count={nd_filter_count}\n")
+        stream.write(f"# reference_nd_filter_count={reference_nd_filter_count}\n")
         stream.write(f"# initial_count_rate_cps={initial_count_rate_cps:.10g}\n")
+        stream.write(f"# raw_initial_count_rate_cps={raw_count_rate_cps:.10g}\n")
+        stream.write(f"# nd_filter_od_per_filter={nd_filter_od:.6g}\n")
+        stream.write(f"# attenuation_correction_factor={attenuation_factor:.10g}\n")
         stream.write(f"# power_W={power_w:.10g}\n")
         stream.write(f"# wavelength_nm={int(wavelength_nm)}\n")
         stream.write(f"# point_type={point_type}\n")
