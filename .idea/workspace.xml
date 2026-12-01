@@ -6,9 +6,7 @@
   <component name="ChangeListManager">
     <list default="true" id="f83b769d-dfb0-4914-a75a-804944d3bc6f" name="Changes" comment="Working power length loop with all mixed works 100%% has posistion and working power all done">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/2026/powerinpowerout.ipynb" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/2026/quick power ramp.ipynb" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/2627_C&amp;R/Lab 3/lab4.ipynb" beforeDir="false" afterPath="$PROJECT_DIR$/2627_C&amp;R/Lab 3/lab4.ipynb" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -69,7 +67,7 @@
     "RunOnceActivity.ShowReadmeOnStart": "true",
     "RunOnceActivity.git.unshallow": "true",
     "SHARE_PROJECT_CONFIGURATION_FILES": "true",
-    "git-widget-placeholder": "master",
+    "git-widget-placeholder": "g2__app",
     "ignore.virus.scanning.warn.message": "true",
     "last_opened_file_path": "D:/Experiments/Semiconductor Cavity/Pbec_Experimental_Code/2627_C&R/Lab 3",
     "node.js.detected.package.eslint": "true",
@@ -484,6 +482,7 @@
       <workItem from="1793632915300" duration="5053000" />
       <workItem from="1794232954204" duration="8819000" />
       <workItem from="1794406092823" duration="9275000" />
+      <workItem from="1796048310872" duration="9429000" />
     </task>
     <task id="LOCAL-00001" summary="Updates - works now">
       <option name="closed" value="true" />
