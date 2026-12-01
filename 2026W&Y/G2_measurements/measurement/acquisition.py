@@ -369,7 +369,13 @@ class MeasurementWorker(QThread):
             )
             status = result.get("status", {})
             warning_text = status.get("warning_text", "")
-            if warning_text and "WARNING_INPUT_RATE_RATIO" not in warning_text:
+            if warning_text and not any(
+                warning_code in warning_text
+                for warning_code in (
+                    "WARNING_INPT_RATE_RATIO",
+                    "WARNING_INPUT_RATE_RATIO",
+                )
+            ):
                 self.log_message.emit(f"HydraHarp warning: {warning_text}")
 
             if self._stop_requested.is_set():
