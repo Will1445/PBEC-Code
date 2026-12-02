@@ -4,10 +4,8 @@ import os
 from pathlib import Path
 import sys
 import struct
-import csv
 from threading import Event
 import time
-from datetime import datetime
 
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
@@ -136,218 +134,119 @@ class MeasurementWorker(QThread):
                 time.sleep(0.1)
         return float(np.mean(samples))
 
-    def _add_filter_and_calibrate(
-        self, hydra, laser, power_mw, over_limit_rate, nd_filter_count,
-        attenuation_by_count, safe_references,
-    ):
-        """Add one filter and empirically calibrate its attenuation at safe flux."""
-        reference = safe_references.get(nd_filter_count)
-        reference_power = None
-        before_rate = None
-        if reference is not None:
-            reference_power = reference[0]
-            laser.set_channel_power(1, reference_power / 1000.0)
-            time.sleep(0.25)
-            candidate_rate = self._read_count_rate(hydra)
-            if 0 < candidate_rate < self.config.saturation_limit_cps:
-                before_rate = candidate_rate
+    def _corrected_count_rate(self, raw_rate, nd_filter_count):
+        filters_added = max(0, nd_filter_count - self.config.initial_nd_filter_count)
+        return float(raw_rate) * self.config.nd_filter_attenuation_factor**filters_added
 
-        if before_rate is None:
-            # If the sweep's first requested point is already too bright, find
-            # a lower safe reference power before comparing filter stacks.
-            candidate_power = min(
-                float(power_mw) - self.config.step_power_mw,
-                float(self.config.start_power_mw) - self.config.step_power_mw,
-            )
-            for _ in range(100):
-                if candidate_power < 0:
-                    break
-                laser.set_channel_power(1, candidate_power / 1000.0)
-                time.sleep(0.25)
-                candidate_rate = self._read_count_rate(hydra)
-                if 0 < candidate_rate < self.config.saturation_limit_cps:
-                    reference_power, before_rate = candidate_power, candidate_rate
-                    break
-                candidate_power -= self.config.step_power_mw
-
-        if before_rate is None or reference_power is None:
-            raise RuntimeError(
-                "Could not find a non-zero, below-limit reference count rate to calibrate the ND filter."
-            )
-
-        laser.set_channel_power(1, reference_power / 1000.0)
-        time.sleep(0.25)
-        before_rate = self._read_count_rate(hydra)
-        if not 0 < before_rate < self.config.saturation_limit_cps:
-            raise RuntimeError("Reference count rate became unsafe before ND attenuation calibration.")
-
-        self.log_message.emit(
-            f"Calibrating added ND filter at safe reference power {reference_power:.4f} mW."
-        )
-        if not self._filter_limit_reached(over_limit_rate):
-            self._stop_requested.set()
-            return None
-
-        new_count = nd_filter_count + 1
-        self.nd_filter_count_changed.emit(new_count)
-        time.sleep(0.5)
-        after_rate = self._read_count_rate(hydra)
-        if after_rate <= 0 or after_rate >= before_rate:
-            raise RuntimeError(
-                "The added ND filter did not produce a valid lower reference count rate; "
-                "check the filter placement and count-rate limit."
-            )
-
-        per_filter_factor = before_rate / after_rate
-        attenuation_by_count[new_count] = attenuation_by_count[nd_filter_count] * per_filter_factor
-        safe_references[new_count] = (reference_power, after_rate)
-        self.log_message.emit(
-            f"Measured ND attenuation factor {per_filter_factor:.4g}; "
-            f"cumulative correction is {attenuation_by_count[new_count]:.4g}."
-        )
-        return new_count
-
-    def _ensure_rate_safe(
-        self, hydra, laser, power_mw, count_rate, nd_filter_count,
-        attenuation_by_count, safe_references,
-    ):
+    def _ensure_rate_safe(self, hydra, laser, power_mw, count_rate, nd_filter_count):
         while count_rate >= self.config.saturation_limit_cps:
             self.log_message.emit(
                 f"Raw input rate {count_rate:,.0f} counts/s reached the configured limit."
             )
-            updated_count = self._add_filter_and_calibrate(
-                hydra, laser, power_mw, count_rate, nd_filter_count,
-                attenuation_by_count, safe_references,
+            if not self._filter_limit_reached(count_rate):
+                self._stop_requested.set()
+                return None, nd_filter_count
+            nd_filter_count += 1
+            self.nd_filter_count_changed.emit(nd_filter_count)
+            self.log_message.emit(
+                f"ND filter count updated to {nd_filter_count}; using configured "
+                f"{self.config.nd_filter_attenuation_factor:g}× correction per added filter."
             )
-            if updated_count is None:
-                return None, count_rate, nd_filter_count
-            nd_filter_count = updated_count
-            laser.set_channel_power(1, float(power_mw) / 1000.0)
             time.sleep(0.25)
             count_rate = self._read_count_rate(hydra)
             if self._stop_requested.is_set():
                 break
-        return count_rate, count_rate, nd_filter_count
+        return count_rate, nd_filter_count
 
-    def _run_power_rate_sweep(self, hydra, laser, powers_mw, nd_filter_count):
-        attenuation_by_count = {nd_filter_count: 1.0}
-        safe_references = {}
-        calibration = []
-        self.log_message.emit(
-            f"Starting rate-only calibration sweep across {len(powers_mw)} power settings."
-        )
-        for index, power_mw in enumerate(powers_mw, start=1):
-            if not self._wait_while_paused():
-                break
-            laser.set_channel_power(1, float(power_mw) / 1000.0)
-            time.sleep(0.25)
-            raw_rate = self._read_count_rate(hydra)
-            raw_rate, _, nd_filter_count = self._ensure_rate_safe(
-                hydra, laser, power_mw, raw_rate, nd_filter_count,
-                attenuation_by_count, safe_references,
-            )
-            if self._stop_requested.is_set() or raw_rate is None:
-                break
-            correction = attenuation_by_count[nd_filter_count]
-            corrected_rate = raw_rate * correction
-            calibration.append({
-                "power_mw": float(power_mw),
-                "raw_rate_cps": raw_rate,
-                "corrected_rate_cps": corrected_rate,
-                "nd_filter_count": nd_filter_count,
-                "reference_nd_filter_count": self.config.initial_nd_filter_count,
-                "nd_filter_od_per_filter": self.config.nd_filter_od,
-                "attenuation_factor": correction,
-            })
-            safe_references[nd_filter_count] = (float(power_mw), raw_rate)
-            self.log_message.emit(
-                f"Calibration {index}/{len(powers_mw)}: {power_mw:.4f} mW, "
-                f"raw {raw_rate:,.0f} cps, reference {corrected_rate:,.0f} cps."
-            )
-
-        if calibration and not self._stop_requested.is_set():
-            self.config.output_directory.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-            path = self.config.output_directory / f"power_count_rate_calibration_{stamp}.csv"
-            with path.open("w", newline="", encoding="utf-8") as stream:
-                writer = csv.DictWriter(
-                    stream,
-                    fieldnames=("power_mw", "raw_rate_cps", "corrected_rate_cps", "nd_filter_count", "reference_nd_filter_count", "nd_filter_od_per_filter", "attenuation_factor"),
+    def _measure_rate_for(self, hydra, laser, power_mw, nd_filter_count, seconds=5.0):
+        laser.set_channel_power(1, float(power_mw) / 1000.0)
+        time.sleep(0.25)
+        deadline = time.monotonic() + seconds
+        samples = []
+        while time.monotonic() < deadline and not self._stop_requested.is_set():
+            raw_rate = float(hydra.rates()["input_cps"][self.config.channel])
+            if raw_rate >= self.config.saturation_limit_cps:
+                raw_rate, nd_filter_count = self._ensure_rate_safe(
+                    hydra, laser, power_mw, raw_rate, nd_filter_count
                 )
-                writer.writeheader()
-                writer.writerows(calibration)
-            self.log_message.emit(f"Saved power/count-rate calibration: {path}")
-        return calibration, nd_filter_count, attenuation_by_count, safe_references
+                if raw_rate is None or self._stop_requested.is_set():
+                    return None, nd_filter_count
+                samples.clear()
+                deadline = time.monotonic() + seconds
+            else:
+                samples.append(self._corrected_count_rate(raw_rate, nd_filter_count))
+                time.sleep(0.1)
+        if not samples:
+            return None, nd_filter_count
+        return float(np.mean(samples)), nd_filter_count
 
     def _acquire_power_point(
         self, hydra, laser, power_mw, nd_filter_count, point_type,
-        attenuation_by_count, safe_references, *, target_count_rate=None,
-        power_bounds=None, power_for_count_rate=None,
+        *, target_count_rate=None, power_bounds=None, rate_bounds=None,
     ):
         actual_power_mw = float(power_mw)
-        power_w = float(power_mw) / 1000.0
-        laser.set_channel_power(1, power_w)
-        time.sleep(0.25)
-        self.log_message.emit(f"Set laser power to {power_mw:.4f} mW ({point_type} point)")
+        self.log_message.emit(f"Setting {point_type} point to {actual_power_mw:.4f} mW")
 
-        count_rate = self._read_count_rate(hydra)
-        count_rate, _, nd_filter_count = self._ensure_rate_safe(
-            hydra, laser, power_mw, count_rate, nd_filter_count,
-            attenuation_by_count, safe_references,
-        )
-        if self._stop_requested.is_set() or count_rate is None:
-            return None, nd_filter_count, None, actual_power_mw
-        if self._stop_requested.is_set():
-            return None, nd_filter_count, None, actual_power_mw
+        if target_count_rate is not None and power_bounds and rate_bounds:
+            low_power, high_power = map(float, power_bounds)
+            low_rate, high_rate = map(float, rate_bounds)
+            increasing = high_rate >= low_rate
+            best_power = actual_power_mw
+            best_rate = None
+            reached_target = False
 
-        if target_count_rate is not None and power_bounds and power_for_count_rate:
-            for attempt in range(1, 4):
-                corrected_rate = count_rate * attenuation_by_count[nd_filter_count]
-                deviation_percent = (
-                    abs(corrected_rate - target_count_rate)
-                    / max(target_count_rate, 1.0) * 100.0
+            for attempt in range(1, 13):
+                candidate_rate, nd_filter_count = self._measure_rate_for(
+                    hydra, laser, actual_power_mw, nd_filter_count, seconds=5.0
                 )
-                if deviation_percent <= self.config.count_rate_tolerance_percent:
-                    break
-
-                equivalent_power = power_for_count_rate(corrected_rate, *power_bounds)
-                target_power = power_for_count_rate(target_count_rate, *power_bounds)
-                proposed_power = actual_power_mw + 0.75 * (target_power - equivalent_power)
-                proposed_power = min(max(proposed_power, power_bounds[0]), power_bounds[1])
-                if abs(proposed_power - actual_power_mw) < 1e-6:
-                    self.log_message.emit(
-                        f"Rate tuning stopped at {corrected_rate:,.0f} cps; "
-                        "the calibration gives no useful adjustment in this interval."
-                    )
-                    break
-
-                self.log_message.emit(
-                    f"Adaptive rate {corrected_rate:,.0f} cps vs target "
-                    f"{target_count_rate:,.0f}; adjusting to {proposed_power:.4f} mW "
-                    f"(attempt {attempt}/3)."
-                )
-                actual_power_mw = proposed_power
-                power_w = actual_power_mw / 1000.0
-                laser.set_channel_power(1, power_w)
-                time.sleep(0.25)
-                count_rate = self._read_count_rate(hydra)
-                count_rate, _, nd_filter_count = self._ensure_rate_safe(
-                    hydra, laser, actual_power_mw, count_rate, nd_filter_count,
-                    attenuation_by_count, safe_references,
-                )
-                if self._stop_requested.is_set() or count_rate is None:
+                if candidate_rate is None or self._stop_requested.is_set():
                     return None, nd_filter_count, None, actual_power_mw
+                best_power, best_rate = actual_power_mw, candidate_rate
+                deviation = abs(candidate_rate - target_count_rate) / max(target_count_rate, 1.0) * 100.0
+                self.log_message.emit(
+                    f"Adaptive rate search {attempt}/12: {actual_power_mw:.4f} mW "
+                    f"gave {candidate_rate:,.0f} reference cps; target "
+                    f"{target_count_rate:,.0f} cps (off by {deviation:.2f}%)."
+                )
+                if deviation <= self.config.count_rate_tolerance_percent:
+                    reached_target = True
+                    break
 
-            corrected_rate = count_rate * attenuation_by_count[nd_filter_count]
-            self.log_message.emit(
-                f"Adaptive acquisition at {actual_power_mw:.4f} mW: "
-                f"{corrected_rate:,.0f} reference cps (target {target_count_rate:,.0f})."
-            )
+                below_target = candidate_rate < target_count_rate
+                if below_target == increasing:
+                    low_power, low_rate = actual_power_mw, candidate_rate
+                else:
+                    high_power, high_rate = actual_power_mw, candidate_rate
 
-        # Preserve the detector rate measured immediately before acquisition.
-        raw_initial_count_rate = count_rate
-        initial_count_rate = raw_initial_count_rate * attenuation_by_count[nd_filter_count]
-        safe_references[nd_filter_count] = (actual_power_mw, raw_initial_count_rate)
+                if high_power - low_power <= 1e-5:
+                    break
+                denominator = high_rate - low_rate
+                if denominator != 0:
+                    fraction = (target_count_rate - low_rate) / denominator
+                    next_power = low_power + fraction * (high_power - low_power)
+                else:
+                    next_power = (low_power + high_power) / 2.0
+                margin = 0.1 * (high_power - low_power)
+                if not low_power + margin <= next_power <= high_power - margin:
+                    next_power = (low_power + high_power) / 2.0
+                actual_power_mw = next_power
+
+            if best_rate is not None and not reached_target:
+                self.log_message.emit(
+                    f"Rate search stopped at {best_power:.4f} mW and {best_rate:,.0f} cps; "
+                    "the configured tolerance was not reached. Acquiring at the closest measured setting."
+                )
+            actual_power_mw = best_power
+
+        laser.set_channel_power(1, actual_power_mw / 1000.0)
+        time.sleep(0.25)
+        raw_initial_count_rate = self._read_count_rate(hydra)
+        raw_initial_count_rate, nd_filter_count = self._ensure_rate_safe(
+            hydra, laser, actual_power_mw, raw_initial_count_rate, nd_filter_count
+        )
+        if raw_initial_count_rate is None or self._stop_requested.is_set():
+            return None, nd_filter_count, None, actual_power_mw
+        initial_count_rate = self._corrected_count_rate(raw_initial_count_rate, nd_filter_count)
 
         histogram = np.zeros(hydra.n, dtype=np.uint64)
         elapsed_total = 0.0
@@ -382,29 +281,23 @@ class MeasurementWorker(QThread):
                 break
             if count_rate >= self.config.saturation_limit_cps:
                 saturated = True
-                updated_count = self._add_filter_and_calibrate(
-                    hydra, laser, actual_power_mw, count_rate, nd_filter_count,
-                    attenuation_by_count, safe_references,
-                )
-                if updated_count is None:
+                if not self._filter_limit_reached(count_rate):
                     self._stop_requested.set()
                     break
-                nd_filter_count = updated_count
+                nd_filter_count += 1
+                self.nd_filter_count_changed.emit(nd_filter_count)
                 self.log_message.emit(
                     f"ND filter count updated to {nd_filter_count}; restarting this power point."
                 )
-                laser.set_channel_power(1, power_w)
                 time.sleep(0.25)
                 count_rate = self._read_count_rate(hydra)
-                count_rate, _, nd_filter_count = self._ensure_rate_safe(
-                    hydra, laser, actual_power_mw, count_rate, nd_filter_count,
-                    attenuation_by_count, safe_references,
+                count_rate, nd_filter_count = self._ensure_rate_safe(
+                    hydra, laser, actual_power_mw, count_rate, nd_filter_count
                 )
                 if count_rate is None or self._stop_requested.is_set():
                     break
                 raw_initial_count_rate = count_rate
-                initial_count_rate = raw_initial_count_rate * attenuation_by_count[nd_filter_count]
-                safe_references[nd_filter_count] = (actual_power_mw, raw_initial_count_rate)
+                initial_count_rate = self._corrected_count_rate(raw_initial_count_rate, nd_filter_count)
                 histogram.fill(0)
                 elapsed_total = 0.0
                 saturated = False
@@ -423,8 +316,10 @@ class MeasurementWorker(QThread):
             nd_filter_count=nd_filter_count,
             initial_count_rate_cps=initial_count_rate,
             raw_count_rate_cps=raw_initial_count_rate,
-            attenuation_factor=attenuation_by_count[nd_filter_count],
-            nd_filter_od=self.config.nd_filter_od,
+            attenuation_factor=self.config.nd_filter_attenuation_factor ** max(
+                0, nd_filter_count - self.config.initial_nd_filter_count
+            ),
+            nd_filter_attenuation_factor=self.config.nd_filter_attenuation_factor,
             reference_nd_filter_count=self.config.initial_nd_filter_count,
             power_w=power_w,
             wavelength_nm=self.config.wavelength_nm,
@@ -455,58 +350,18 @@ class MeasurementWorker(QThread):
             if powers_mw.size == 0:
                 raise ValueError("The configured power sweep contains no points")
 
-            calibration, nd_filter_count, attenuation_by_count, safe_references = (
-                self._run_power_rate_sweep(
-                    hydra, laser, powers_mw, self.config.initial_nd_filter_count
-                )
-            )
-            if self._stop_requested.is_set():
-                raise RuntimeError("Measurement stopped during the count-rate calibration sweep.")
-            if not calibration:
-                raise RuntimeError("The count-rate calibration produced no usable points.")
-
-            if nd_filter_count > self.config.initial_nd_filter_count:
-                self.log_message.emit(
-                    "Calibration added ND filters; reset the filter stack before the "
-                    "histogram sweep starts at its lower power range."
-                )
-                if not self._wait_for_filter_reset(self.config.initial_nd_filter_count):
-                    raise RuntimeError("Measurement stopped while waiting for the ND filter reset.")
-                nd_filter_count = self.config.initial_nd_filter_count
-                self.nd_filter_count_changed.emit(nd_filter_count)
-
-            def power_for_count_rate(target_rate, left_power, right_power):
-                points = [
-                    (row["power_mw"], row["corrected_rate_cps"])
-                    for row in calibration
-                    if left_power <= row["power_mw"] <= right_power
-                ]
-                brackets = []
-                for (p1, r1), (p2, r2) in zip(points, points[1:]):
-                    if r1 == r2:
-                        continue
-                    if min(r1, r2) <= target_rate <= max(r1, r2):
-                        fraction = (target_rate - r1) / (r2 - r1)
-                        brackets.append((abs(p2 - p1), p1 + fraction * (p2 - p1)))
-                if brackets:
-                    return min(brackets, key=lambda item: item[0])[1]
-                # A noisy/non-monotonic calibration may not bracket the target
-                # inside this interval; the interval's power midpoint is a
-                # bounded fallback and the measured rate is still checked.
-                return (left_power + right_power) / 2.0
-
             scan = AdaptiveScan(
                 powers_mw,
                 target_spacing_cps=self.config.target_count_rate_spacing_cps,
                 change_threshold_percent=self.config.jump_threshold_percent,
                 max_refinements=self.config.max_refinements,
-                power_for_count_rate=power_for_count_rate,
             )
+            nd_filter_count = self.config.initial_nd_filter_count
             last_requested_power_mw = None
             self.nd_filter_count_changed.emit(nd_filter_count)
             self.adaptive_plan_changed.emit([])
             self.log_message.emit(
-                f"Calibration complete. Starting {len(powers_mw)} histogram points; "
+                f"Starting {len(powers_mw)} power points; "
                 f"collection time {self.config.collection_time_s:g} s each."
             )
             completed_points = 0
@@ -547,7 +402,6 @@ class MeasurementWorker(QThread):
                     break
                 saved_path, nd_filter_count, initial_count_rate, actual_power_mw = self._acquire_power_point(
                     hydra, laser, power_mw, nd_filter_count, "initial",
-                    attenuation_by_count, safe_references,
                 )
                 last_requested_power_mw = actual_power_mw
                 if saved_path is not None:
@@ -578,12 +432,12 @@ class MeasurementWorker(QThread):
                     )
                 target_count_rate = scan.pending_count_rates[power_mw]
                 power_bounds = scan.pending_bounds[power_mw]
+                rate_bounds = scan.pending_rate_bounds[power_mw]
                 saved_path, nd_filter_count, initial_count_rate, actual_power_mw = self._acquire_power_point(
                     hydra, laser, power_mw, nd_filter_count, "adaptive",
-                    attenuation_by_count, safe_references,
                     target_count_rate=target_count_rate,
                     power_bounds=power_bounds,
-                    power_for_count_rate=power_for_count_rate,
+                    rate_bounds=rate_bounds,
                 )
                 last_requested_power_mw = actual_power_mw
                 if saved_path is not None:

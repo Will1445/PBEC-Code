@@ -17,7 +17,6 @@ class AdaptiveScan:
         target_spacing_cps: float,
         change_threshold_percent: float,
         max_refinements: int,
-        power_for_count_rate,
     ):
         if target_spacing_cps <= 0:
             raise ValueError("Target spacing must be positive")
@@ -29,7 +28,6 @@ class AdaptiveScan:
         self.target_spacing_cps = float(target_spacing_cps)
         self.change_threshold_percent = float(change_threshold_percent)
         self.max_refinements = int(max_refinements)
-        self.power_for_count_rate = power_for_count_rate
         self.point_levels = {self._key(power): 0 for power in initial_powers_mw}
         self.initial_points = set(self.point_levels)
         self.pending_points = set()
@@ -37,6 +35,7 @@ class AdaptiveScan:
         self.measured_count_rates = {}
         self.pending_count_rates = {}
         self.pending_bounds = {}
+        self.pending_rate_bounds = {}
 
     @staticmethod
     def _key(power_mw: float) -> float:
@@ -63,6 +62,7 @@ class AdaptiveScan:
         self.pending_points.discard(planned_power)
         self.pending_count_rates.pop(planned_power, None)
         self.pending_bounds.pop(planned_power, None)
+        self.pending_rate_bounds.pop(planned_power, None)
         if planned_power != power and planned_power in self.point_levels and power not in self.point_levels:
             self.point_levels[power] = self.point_levels.pop(planned_power)
         self.measured_count_rates[power] = count_rate
@@ -92,9 +92,12 @@ class AdaptiveScan:
             target_count_rate = (
                 self.measured_count_rates[left] + self.measured_count_rates[right]
             ) / 2.0
-            midpoint = self._key(
-                self.power_for_count_rate(target_count_rate, left, right)
-            )
+            left_rate = self.measured_count_rates[left]
+            right_rate = self.measured_count_rates[right]
+            fraction = (target_count_rate - left_rate) / (right_rate - left_rate)
+            if not 0.0 < fraction < 1.0:
+                fraction = 0.5
+            midpoint = self._key(left + fraction * (right - left))
             if midpoint in self.point_levels:
                 continue
             if not left < midpoint < right:
@@ -104,6 +107,7 @@ class AdaptiveScan:
             self.pending_points.add(midpoint)
             self.pending_count_rates[midpoint] = target_count_rate
             self.pending_bounds[midpoint] = (left, right)
+            self.pending_rate_bounds[midpoint] = (left_rate, right_rate)
             new_points.append(midpoint)
         return sorted(new_points)
 

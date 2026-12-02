@@ -168,13 +168,15 @@ class MainWindow(QMainWindow):
         group = QGroupBox("Detector safety")
         form = QFormLayout(group)
         self.saturation_limit = number_input(1_000_000, minimum=1, maximum=100_000_000, decimals=0, step=100_000)
-        self.nd_filter_od = number_input(1.0, minimum=0.0, maximum=6.0, decimals=2, step=0.1)
-        self.nd_filter_od.setToolTip(
-            "Nominal optical density per added filter. The scan measures actual attenuation "
-            "at a safe reference rate and uses that measured factor for corrections."
+        self.nd_filter_attenuation = number_input(
+            9.7, minimum=1.01, maximum=1_000_000.0, decimals=2, step=0.1
+        )
+        self.nd_filter_attenuation.setToolTip(
+            "Each added filter's attenuation multiplier. Raw detector count rate is multiplied "
+            "by this value for each filter added beyond the initial stack."
         )
         form.addRow("Count-rate limit (counts/s)", self.saturation_limit)
-        form.addRow("OD per added ND filter", self.nd_filter_od)
+        form.addRow("ND filter attenuation factor", self.nd_filter_attenuation)
         note = QLabel("At this limit, the scan asks you to add an ND filter and restarts the current power point.")
         note.setWordWrap(True)
         note.setStyleSheet("color: #68778a; font-size: 11px")
@@ -537,7 +539,7 @@ class MainWindow(QMainWindow):
             channel=self.channel.value(),
             wavelength_nm=self.wavelength.value(),
             initial_nd_filter_count=self.nd_filter_count.value(),
-            nd_filter_od=self.nd_filter_od.value(),
+            nd_filter_attenuation_factor=self.nd_filter_attenuation.value(),
             saturation_limit_cps=int(self.saturation_limit.value()),
             target_count_rate_spacing_cps=self.target_resolution.value(),
             count_rate_tolerance_percent=self.count_rate_tolerance.value(),

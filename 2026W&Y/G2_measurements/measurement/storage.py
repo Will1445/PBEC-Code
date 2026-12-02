@@ -16,7 +16,7 @@ def save_histogram(
     initial_count_rate_cps: float,
     raw_count_rate_cps: float,
     attenuation_factor: float,
-    nd_filter_od: float,
+    nd_filter_attenuation_factor: float,
     reference_nd_filter_count: int,
     power_w: float,
     wavelength_nm: int,
@@ -50,6 +50,8 @@ def save_histogram(
         raise ValueError("Count rates must be finite and non-negative")
     if not np.isfinite(attenuation_factor) or attenuation_factor < 1:
         raise ValueError("Attenuation correction factor must be at least one")
+    if not np.isfinite(nd_filter_attenuation_factor) or nd_filter_attenuation_factor <= 1:
+        raise ValueError("Per-filter attenuation factor must be greater than one")
     if point_type not in {"initial", "adaptive"}:
         raise ValueError("Point type must be 'initial' or 'adaptive'")
 
@@ -66,7 +68,7 @@ def save_histogram(
         stream.write(f"# reference_nd_filter_count={reference_nd_filter_count}\n")
         stream.write(f"# initial_count_rate_cps={initial_count_rate_cps:.10g}\n")
         stream.write(f"# raw_initial_count_rate_cps={raw_count_rate_cps:.10g}\n")
-        stream.write(f"# nd_filter_od_per_filter={nd_filter_od:.6g}\n")
+        stream.write(f"# nd_filter_attenuation_factor={nd_filter_attenuation_factor:.10g}\n")
         stream.write(f"# attenuation_correction_factor={attenuation_factor:.10g}\n")
         stream.write(f"# power_W={power_w:.10g}\n")
         stream.write(f"# wavelength_nm={int(wavelength_nm)}\n")
