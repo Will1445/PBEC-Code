@@ -8,6 +8,13 @@ import numpy as np
 from scipy.optimize import curve_fit
 
 
+# The modulation frequency is fixed because an 80 ns fit window contains only
+# about 0.17 cycles of a 2.1 MHz oscillation, which is too little to fit both
+# its frequency and phase reliably.
+MODULATION_FREQUENCY_MHZ = 2.1
+_MODULATION_ANGULAR_FREQUENCY_PER_NS = 2.0 * np.pi * MODULATION_FREQUENCY_MHZ * 1e-3
+
+
 @dataclass(frozen=True)
 class HistogramFit:
     """Fit results and the source histogram's laser power."""
@@ -19,6 +26,8 @@ class HistogramFit:
     amplitude: float
     peak_position_ns: float
     tau_slow_ns: float
+    modulation_sin: float
+    modulation_cos: float
     peak_height: float
     peak_height_error: float
     width_ns: float
@@ -112,8 +121,24 @@ def load_metadata(path: Path) -> dict[str, str]:
     return metadata
 
 
+def histogram_fit_curve(
+    delays_ns,
+    background,
+    amplitude,
+    peak_position_ns,
+    tau_slow_ns,
+    modulation_sin,
+    modulation_cos,
+):
+    """Exponential correlation peak plus a fixed-frequency sinusoidal baseline."""
+    phase = _MODULATION_ANGULAR_FREQUENCY_PER_NS * np.asarray(delays_ns)
+    modulation = modulation_sin * np.sin(phase) + modulation_cos * np.cos(phase)
+    peak = amplitude * np.exp(-np.abs(np.asarray(delays_ns) - peak_position_ns) / tau_slow_ns)
+    return background + modulation + peak
+
+
 def fit_histogram(path: Path, *, max_delay_ns: float = 80.0) -> HistogramFit:
-    """Fit the exponential peak model used by the existing g2 analysis script."""
+    """Fit an exponential peak with a 2.1 MHz sinusoidal baseline modulation."""
     path = Path(path)
     delays, counts = load_histogram(path)
     mask = (delays >= 0) & (delays <= max_delay_ns)
@@ -125,32 +150,49 @@ def fit_histogram(path: Path, *, max_delay_ns: float = 80.0) -> HistogramFit:
     amplitude_guess = float(np.max(counts) - background_guess)
     if background_guess <= 0 or amplitude_guess <= 0:
         raise ValueError("Could not determine a positive peak and background")
-    guesses = [background_guess, amplitude_guess, float(delays[np.argmax(counts)]), 20.0]
-
-    def model(x, background, amplitude, peak_position, tau_slow):
-        return background + amplitude * np.exp(-np.abs(x - peak_position) / tau_slow)
+    guesses = [
+        background_guess,
+        amplitude_guess,
+        float(delays[np.argmax(counts)]),
+        20.0,
+        0.0,
+        0.0,
+    ]
 
     parameters, covariance = curve_fit(
-        model,
+        histogram_fit_curve,
         delays,
         counts,
         p0=guesses,
-        bounds=([0.0, 0.0, 0.0, 0.01], [np.inf, np.inf, max_delay_ns, np.inf]),
+        bounds=(
+            [0.0, 0.0, 0.0, 0.01, -np.inf, -np.inf],
+            [np.inf, np.inf, max_delay_ns, np.inf, np.inf, np.inf],
+        ),
         maxfev=30000,
     )
-    background, amplitude, peak_position, tau_slow = map(float, parameters)
-    if background <= 0:
+    background, amplitude, peak_position, tau_slow, modulation_sin, modulation_cos = map(float, parameters)
+    phase_at_peak = _MODULATION_ANGULAR_FREQUENCY_PER_NS * peak_position
+    peak_background = (
+        background
+        + modulation_sin * np.sin(phase_at_peak)
+        + modulation_cos * np.cos(phase_at_peak)
+    )
+    if peak_background <= 0:
         raise ValueError("The fitted background is zero; normalised peak height is undefined")
 
     parameter_errors = np.sqrt(np.maximum(np.diag(covariance), 0.0))
-    peak_height = 1.0 + amplitude / background
-    d_height_d_background = -amplitude / (background**2)
-    d_height_d_amplitude = 1.0 / background
-    height_variance = (
-        d_height_d_background**2 * covariance[0, 0]
-        + d_height_d_amplitude**2 * covariance[1, 1]
-        + 2 * d_height_d_background * d_height_d_amplitude * covariance[0, 1]
-    )
+    peak_height = 1.0 + amplitude / peak_background
+    height_gradient = np.asarray([
+        -amplitude / peak_background**2,
+        1.0 / peak_background,
+        -amplitude * _MODULATION_ANGULAR_FREQUENCY_PER_NS
+        * (modulation_sin * np.cos(phase_at_peak) - modulation_cos * np.sin(phase_at_peak))
+        / peak_background**2,
+        0.0,
+        -amplitude * np.sin(phase_at_peak) / peak_background**2,
+        -amplitude * np.cos(phase_at_peak) / peak_background**2,
+    ])
+    height_variance = float(height_gradient @ covariance @ height_gradient)
     metadata = load_metadata(path)
     has_normalized_rate = "attenuation_correction_factor" in metadata
 
@@ -161,6 +203,8 @@ def fit_histogram(path: Path, *, max_delay_ns: float = 80.0) -> HistogramFit:
         amplitude=amplitude,
         peak_position_ns=peak_position,
         tau_slow_ns=tau_slow,
+        modulation_sin=modulation_sin,
+        modulation_cos=modulation_cos,
         peak_height=peak_height,
         peak_height_error=float(np.sqrt(max(height_variance, 0.0))),
         width_ns=tau_slow / 2.0,

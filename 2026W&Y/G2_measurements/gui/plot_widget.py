@@ -3,6 +3,7 @@
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 import numpy as np
+from measurement.analysis import histogram_fit_curve
 
 
 class AnalysisPlot(FigureCanvasQTAgg):
@@ -97,10 +98,19 @@ class AnalysisPlot(FigureCanvasQTAgg):
         if fit is not None:
             fit_end = min(max_delay_ns, fit.fit_range_ns)
             fit_x = np.linspace(0.0, fit_end, 600)
-            fit_y = fit.background + fit.amplitude * np.exp(
-                -np.abs(fit_x - fit.peak_position_ns) / fit.tau_slow_ns
+            fit_y = histogram_fit_curve(
+                fit_x,
+                fit.background,
+                fit.amplitude,
+                fit.peak_position_ns,
+                fit.tau_slow_ns,
+                fit.modulation_sin,
+                fit.modulation_cos,
             )
-            self.axes.plot(fit_x, fit_y, color="#d24a43", linewidth=1.8, label="Exponential fit")
+            self.axes.plot(
+                fit_x, fit_y, color="#d24a43", linewidth=1.8,
+                label="Peak + 2.1 MHz modulation fit",
+            )
         self.axes.set_xlabel("Time delay (ns)")
         self.axes.set_ylabel("Counts")
         self.axes.set_xlim(0, max_delay_ns)
