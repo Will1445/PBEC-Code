@@ -84,6 +84,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._measurement_tab(), "Measurement")
         self.tabs.addTab(self._analysis_tab(), "Analysis & saved data")
+        self.tabs.addTab(self._raw_data_tab(), "Raw Data")
         page.addWidget(self.tabs, 1)
         self.setCentralWidget(root)
 
@@ -256,7 +257,6 @@ class MainWindow(QMainWindow):
         data_box = QGroupBox("Saved measurements")
         data_layout = QVBoxLayout(data_box)
         self.refresh_measurements_button = QPushButton("Refresh")
-
         data_split = QSplitter(Qt.Orientation.Horizontal)
         self.measurement_list = QListWidget()
         self.measurement_list.setMinimumWidth(230)
@@ -296,6 +296,50 @@ class MainWindow(QMainWindow):
         self._preferred_histogram_limit_ns = 80.0
         self.analysis_results = []
         self.pending_adaptive_count_rates_cps = []
+        return tab
+
+    def _raw_data_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(10, 4, 10, 10)
+        layout.setSpacing(8)
+
+        data_box = QGroupBox("Saved measurements")
+        data_layout = QVBoxLayout(data_box)
+        self.raw_refresh_button = QPushButton("Refresh")
+        data_split = QSplitter(Qt.Orientation.Horizontal)
+        self.raw_measurement_list = QListWidget()
+        self.raw_measurement_list.setMinimumWidth(230)
+        histogram_box = QGroupBox("Selected histogram")
+        histogram_layout = QVBoxLayout(histogram_box)
+        control_row = QHBoxLayout()
+        control_row.addWidget(QLabel("Max delay (ns)"))
+        self.raw_histogram_limit_slider = QSlider(Qt.Orientation.Horizontal)
+        self.raw_histogram_limit_slider.setRange(1, 100)
+        self.raw_histogram_limit_slider.setMaximumHeight(18)
+        self.raw_histogram_limit_spin = number_input(
+            80.0, minimum=0.01, maximum=100.0, decimals=2, step=0.1
+        )
+        self.raw_histogram_limit_spin.setFixedWidth(92)
+        control_row.addWidget(self.raw_histogram_limit_slider, 1)
+        control_row.addWidget(self.raw_histogram_limit_spin)
+        control_row.addWidget(self.raw_refresh_button)
+        histogram_layout.addLayout(control_row)
+        self.raw_histogram_plot = AnalysisPlot("", "Time delay (ns)", "Counts")
+        histogram_layout.addWidget(self.raw_histogram_plot, 1)
+        self.raw_histogram_limit_slider.setEnabled(False)
+        self.raw_histogram_limit_spin.setEnabled(False)
+        data_split.addWidget(self.raw_measurement_list)
+        data_split.addWidget(histogram_box)
+        data_split.setStretchFactor(0, 1)
+        data_split.setStretchFactor(1, 8)
+        data_layout.addWidget(data_split, 1)
+        layout.addWidget(data_box, 1)
+
+        self.raw_refresh_button.clicked.connect(self.refresh_saved_measurements)
+        self.raw_measurement_list.currentItemChanged.connect(self.show_selected_histogram)
+        self.raw_histogram_limit_slider.valueChanged.connect(self._histogram_limit_from_slider)
+        self.raw_histogram_limit_spin.valueChanged.connect(self._histogram_limit_from_spin)
         self.refresh_saved_measurements()
         return tab
 
@@ -345,9 +389,21 @@ class MainWindow(QMainWindow):
         current_item = self.measurement_list.currentItem()
         if current_item and selected_path is None:
             selected_path = current_item.data(Qt.ItemDataRole.UserRole)
-        self.measurement_list.clear()
+        lists = [self.measurement_list, self.raw_measurement_list]
+        for measurement_list in lists:
+            measurement_list.blockSignals(True)
+            measurement_list.clear()
         if not folder.is_dir():
+            for measurement_list in lists:
+                measurement_list.blockSignals(False)
+            self._selected_histogram_path = None
+            self._histogram_delays = self._histogram_counts = self._histogram_fit = None
             self.histogram_plot.show_empty("Choose an existing output folder")
+            self.raw_histogram_plot.show_empty("Choose an existing output folder")
+            self.histogram_limit_slider.setEnabled(False)
+            self.histogram_limit_spin.setEnabled(False)
+            self.raw_histogram_limit_slider.setEnabled(False)
+            self.raw_histogram_limit_spin.setEnabled(False)
             self._clear_analysis_plots("Choose a data folder")
             return
         csv_paths = sorted(
@@ -356,15 +412,29 @@ class MainWindow(QMainWindow):
         )
         for csv_path in csv_paths:
             label = str(csv_path.relative_to(folder))
-            item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, str(csv_path))
-            self.measurement_list.addItem(item)
-            if selected_path and str(csv_path) == selected_path:
-                self.measurement_list.setCurrentItem(item)
-        if self.measurement_list.count() == 0:
+            for measurement_list in lists:
+                item = QListWidgetItem(label)
+                item.setData(Qt.ItemDataRole.UserRole, str(csv_path))
+                measurement_list.addItem(item)
+                if selected_path and str(csv_path) == selected_path:
+                    measurement_list.setCurrentItem(item)
+        if not csv_paths:
+            for measurement_list in lists:
+                measurement_list.blockSignals(False)
+            self._selected_histogram_path = None
+            self._histogram_delays = self._histogram_counts = self._histogram_fit = None
             self.histogram_plot.show_empty("No CSV measurements found")
-        elif self.measurement_list.currentItem() is None:
-            self.measurement_list.setCurrentRow(0)
+            self.raw_histogram_plot.show_empty("No CSV measurements found")
+            self.histogram_limit_slider.setEnabled(False)
+            self.histogram_limit_spin.setEnabled(False)
+            self.raw_histogram_limit_slider.setEnabled(False)
+            self.raw_histogram_limit_spin.setEnabled(False)
+        else:
+            for measurement_list in lists:
+                if measurement_list.currentItem() is None:
+                    measurement_list.setCurrentRow(0)
+                measurement_list.blockSignals(False)
+            self.show_selected_histogram(self.measurement_list.currentItem())
         self._update_analysis_plots(csv_paths)
 
     def _clear_analysis_plots(self, message):
@@ -380,7 +450,6 @@ class MainWindow(QMainWindow):
                 results.append(fit_histogram(csv_path))
             except (OSError, ValueError, RuntimeError) as exc:
                 failures.append(f"{csv_path.name}: {exc}")
-
         self.analysis_results = sorted(results, key=lambda result: result.power_mw)
         if not self.analysis_results:
             self._clear_analysis_plots("No files could be fitted")
@@ -408,6 +477,16 @@ class MainWindow(QMainWindow):
             self.log_message(f"Analysis fitted {len(results)} file(s); skipped {len(failures)} file(s).")
         else:
             self.log_message(f"Analysis fitted {len(results)} saved measurement(s).")
+        selected_path = self._selected_histogram_path
+        if selected_path is not None and self._histogram_delays is not None:
+            self._histogram_fit = next(
+                (
+                    result for result in self.analysis_results
+                    if result.path.resolve() == selected_path
+                ),
+                None,
+            )
+            self._redraw_histogram(self.histogram_limit_spin.value())
 
     def _render_analysis_plots(self):
         count_rate_results = [
@@ -466,55 +545,98 @@ class MainWindow(QMainWindow):
             self._histogram_counts = None
             self._histogram_fit = None
             self.histogram_plot.show_empty("Select a saved measurement")
+            self.raw_histogram_plot.show_empty("Select a saved measurement")
             self.histogram_limit_slider.setEnabled(False)
             self.histogram_limit_spin.setEnabled(False)
+            self.raw_histogram_limit_slider.setEnabled(False)
+            self.raw_histogram_limit_spin.setEnabled(False)
             self._render_analysis_plots()
             return
         csv_path = Path(current.data(Qt.ItemDataRole.UserRole))
         self._selected_histogram_path = csv_path.resolve()
+        other_list = (
+            self.raw_measurement_list
+            if current.listWidget() is self.measurement_list
+            else self.measurement_list
+        )
+        other_list.blockSignals(True)
+        for index in range(other_list.count()):
+            item = other_list.item(index)
+            if Path(item.data(Qt.ItemDataRole.UserRole)).resolve() == self._selected_histogram_path:
+                other_list.setCurrentItem(item)
+                break
+        other_list.blockSignals(False)
         try:
             delays, counts = load_histogram(csv_path)
-            fit = None
-            try:
-                fit = fit_histogram(csv_path)
-            except (OSError, ValueError, RuntimeError) as fit_error:
-                self.log_message(f"Fit overlay unavailable for {csv_path.name}: {fit_error}")
+            fit = next(
+                (
+                    result for result in self.analysis_results
+                    if result.path.resolve() == csv_path.resolve()
+                ),
+                None,
+            )
+            if fit is None:
+                try:
+                    fit = fit_histogram(csv_path)
+                except (OSError, ValueError, RuntimeError) as fit_error:
+                    self.log_message(f"Fit overlay unavailable for {csv_path.name}: {fit_error}")
             self._histogram_delays = delays
             self._histogram_counts = counts
             self._histogram_fit = fit
             max_delay = max(float(np.max(delays)), 0.01)
             display_limit = min(self._preferred_histogram_limit_ns, max_delay)
-            self.histogram_limit_slider.blockSignals(True)
-            self.histogram_limit_spin.blockSignals(True)
-            self.histogram_limit_spin.setRange(0.01, max_delay)
-            self.histogram_limit_slider.setRange(1, max(1, int(round(max_delay * 100))))
-            self.histogram_limit_spin.setValue(display_limit)
-            self.histogram_limit_slider.setValue(max(1, int(round(display_limit * 100))))
-            self.histogram_limit_spin.blockSignals(False)
-            self.histogram_limit_slider.blockSignals(False)
-            self.histogram_limit_slider.setEnabled(True)
-            self.histogram_limit_spin.setEnabled(True)
+            for slider, spin in (
+                (self.histogram_limit_slider, self.histogram_limit_spin),
+                (self.raw_histogram_limit_slider, self.raw_histogram_limit_spin),
+            ):
+                slider.blockSignals(True)
+                spin.blockSignals(True)
+                spin.setRange(0.01, max_delay)
+                slider.setRange(1, max(1, int(round(max_delay * 100))))
+                spin.setValue(display_limit)
+                slider.setValue(max(1, int(round(display_limit * 100))))
+                spin.blockSignals(False)
+                slider.blockSignals(False)
+                slider.setEnabled(True)
+                spin.setEnabled(True)
             self._redraw_histogram(display_limit)
             self._render_analysis_plots()
         except (OSError, ValueError) as exc:
             self.histogram_plot.show_empty("Could not load this histogram")
+            self.raw_histogram_plot.show_empty("Could not load this histogram")
             self.log_message(f"Could not load {csv_path}: {exc}")
             self._render_analysis_plots()
 
     def _histogram_limit_from_slider(self, slider_value: int):
-        self.histogram_limit_spin.setValue(slider_value / 100.0)
+        self._set_histogram_limit(slider_value / 100.0)
 
     def _histogram_limit_from_spin(self, value: float):
+        self._set_histogram_limit(value)
+
+    def _set_histogram_limit(self, value: float):
         self._preferred_histogram_limit_ns = value
-        self.histogram_limit_slider.blockSignals(True)
-        self.histogram_limit_slider.setValue(int(round(value * 100)))
-        self.histogram_limit_slider.blockSignals(False)
+        for slider, spin in (
+            (self.histogram_limit_slider, self.histogram_limit_spin),
+            (self.raw_histogram_limit_slider, self.raw_histogram_limit_spin),
+        ):
+            slider.blockSignals(True)
+            spin.blockSignals(True)
+            slider.setValue(int(round(value * 100)))
+            spin.setValue(value)
+            slider.blockSignals(False)
+            spin.blockSignals(False)
         self._redraw_histogram(value)
 
     def _redraw_histogram(self, max_delay_ns: float):
         if self._histogram_delays is None or self._histogram_counts is None:
             return
         self.histogram_plot.show_histogram(
+            self._histogram_delays,
+            self._histogram_counts,
+            max_delay_ns=max_delay_ns,
+            fit=self._histogram_fit,
+        )
+        self.raw_histogram_plot.show_histogram(
             self._histogram_delays,
             self._histogram_counts,
             max_delay_ns=max_delay_ns,
