@@ -51,6 +51,7 @@ class AnalysisPlot(FigureCanvasQTAgg):
         adaptive_y,
         adaptive_yerr,
         pending_x,
+        highlight_point=None,
     ):
         title = self.axes.get_title()
         x_label = self.axes.get_xlabel()
@@ -80,9 +81,18 @@ class AnalysisPlot(FigureCanvasQTAgg):
                     linewidth=1.5,
                     label="Queued adaptive count rate" if index == 0 else None,
                 )
-        if initial_x or adaptive_x or pending_x:
-            self.axes.legend()
-        else:
+        if highlight_point is not None:
+            self.axes.scatter(
+                [highlight_point[0]],
+                [highlight_point[1]],
+                s=105,
+                color="#e53935",
+                edgecolors="white",
+                linewidths=1.2,
+                zorder=6,
+                label="Selected measurement",
+            )
+        if not (initial_x or adaptive_x or pending_x):
             self.axes.text(
                 0.5, 0.5, "Waiting for measurements", ha="center", va="center",
                 transform=self.axes.transAxes, color="#758195",
@@ -115,8 +125,6 @@ class AnalysisPlot(FigureCanvasQTAgg):
         self.axes.set_ylabel("Counts")
         self.axes.set_xlim(0, max_delay_ns)
         self.axes.grid(True, alpha=0.25)
-        if fit is not None:
-            self.axes.legend()
         self.draw_idle()
 
     def show_empty(self, message="Waiting for measurements"):

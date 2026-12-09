@@ -295,6 +295,7 @@ class MainWindow(QMainWindow):
         self._histogram_delays = None
         self._histogram_counts = None
         self._histogram_fit = None
+        self._selected_histogram_path = None
         self._preferred_histogram_limit_ns = 80.0
         self.analysis_results = []
         self.pending_adaptive_count_rates_cps = []
@@ -420,6 +421,15 @@ class MainWindow(QMainWindow):
         initial = [result for result in plot_results if result.point_type != "adaptive"]
         adaptive = [result for result in plot_results if result.point_type == "adaptive"]
         pending = self.pending_adaptive_count_rates_cps
+        highlighted = next(
+            (
+                result
+                for result in plot_results
+                if self._selected_histogram_path is not None
+                and result.path.resolve() == self._selected_histogram_path.resolve()
+            ),
+            None,
+        )
 
         self.peak_plot.show_measurement_series(
             initial_x=[result.count_rate_cps for result in initial],
@@ -429,6 +439,10 @@ class MainWindow(QMainWindow):
             adaptive_y=[result.peak_height for result in adaptive],
             adaptive_yerr=[result.peak_height_error for result in adaptive],
             pending_x=pending,
+            highlight_point=(
+                (highlighted.count_rate_cps, highlighted.peak_height)
+                if highlighted is not None else None
+            ),
         )
         self.width_plot.show_measurement_series(
             initial_x=[result.count_rate_cps for result in initial],
@@ -438,6 +452,10 @@ class MainWindow(QMainWindow):
             adaptive_y=[result.width_ns for result in adaptive],
             adaptive_yerr=[result.width_error_ns for result in adaptive],
             pending_x=pending,
+            highlight_point=(
+                (highlighted.count_rate_cps, highlighted.width_ns)
+                if highlighted is not None else None
+            ),
         )
 
     def update_adaptive_plan(self, pending_count_rates_cps):
@@ -446,14 +464,17 @@ class MainWindow(QMainWindow):
 
     def show_selected_histogram(self, current, _previous=None):
         if current is None:
+            self._selected_histogram_path = None
             self._histogram_delays = None
             self._histogram_counts = None
             self._histogram_fit = None
             self.histogram_plot.show_empty("Select a saved measurement")
             self.histogram_limit_slider.setEnabled(False)
             self.histogram_limit_spin.setEnabled(False)
+            self._render_analysis_plots()
             return
         csv_path = Path(current.data(Qt.ItemDataRole.UserRole))
+        self._selected_histogram_path = csv_path.resolve()
         try:
             delays, counts = load_histogram(csv_path)
             fit = None
@@ -477,9 +498,11 @@ class MainWindow(QMainWindow):
             self.histogram_limit_slider.setEnabled(True)
             self.histogram_limit_spin.setEnabled(True)
             self._redraw_histogram(display_limit)
+            self._render_analysis_plots()
         except (OSError, ValueError) as exc:
             self.histogram_plot.show_empty("Could not load this histogram")
             self.log_message(f"Could not load {csv_path}: {exc}")
+            self._render_analysis_plots()
 
     def _histogram_limit_from_slider(self, slider_value: int):
         self.histogram_limit_spin.setValue(slider_value / 100.0)
